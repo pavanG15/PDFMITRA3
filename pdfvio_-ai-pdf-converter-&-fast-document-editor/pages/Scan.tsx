@@ -33,6 +33,9 @@ import {
   saveScanDraft,
   loadScanDraft,
   clearScanDraft,
+  getMemoryScanDraft,
+  setMemoryScanDraft,
+  getMemoryFolderName,
   CapturedPage,
   ScanFilter,
 } from '../utils/scanDraftStorage';
@@ -189,15 +192,11 @@ const Scan: React.FC = () => {
   const pageCounterRef = useRef(0);
   const dragItemIndex = useRef<number | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const isDiscardingExitRef = useRef<boolean>(false);
-  const hasPushedGuardRef = useRef<boolean>(false);
-  const capturedPagesLengthRef = useRef<number>(0);
   const uiStepRef = useRef<'camera' | 'gallery' | 'preview'>('gallery');
   const isSelectModeRef = useRef<boolean>(false);
-  const showExitConfirmDialogRef = useRef<boolean>(false);
 
   const [stream, setStream] = useState<MediaStream | null>(null);
-  const [capturedPages, setCapturedPages] = useState<CapturedPage[]>([]);
+  const [capturedPages, setCapturedPages] = useState<CapturedPage[]>(() => getMemoryScanDraft());
   const [uiStep, setUiStep] = useState<'camera' | 'gallery' | 'preview'>('gallery');
 
   const [previewPage, setPreviewPage] = useState<CapturedPage | null>(null);
@@ -242,22 +241,21 @@ const Scan: React.FC = () => {
   const [isCropping, setIsCropping] = useState(false);
 
   // Project & Export State
-  const [folderName, setFolderName] = useState('Scan_Project_01');
+  const [folderName, setFolderName] = useState<string>(() => getMemoryFolderName());
   const [isRenamingFolder, setIsRenamingFolder] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [exportFormat, setExportFormat] = useState<'PDF' | 'JPG'>('PDF');
 
   // Menus & Modals
   const [showTopMenu, setShowTopMenu] = useState(false);
-  const [showExitConfirmDialog, setShowExitConfirmDialog] = useState<boolean>(false);
   const [selectedMenuPage, setSelectedMenuPage] = useState<CapturedPage | null>(null);
   const [editingPageId, setEditingPageId] = useState<string | null>(null);
   const [editingPageName, setEditingPageName] = useState<string>('');
   const [renameModalPage, setRenameModalPage] = useState<CapturedPage | null>(null);
   const [renameInputVal, setRenameInputVal] = useState<string>('');
 
-  // Persistent Draft & Protective Modal State
-  const [draftLoaded, setDraftLoaded] = useState<boolean>(false);
+  // Persistent Draft & Protective Modal State (Initialized immediately if memory draft exists)
+  const [draftLoaded, setDraftLoaded] = useState<boolean>(() => getMemoryScanDraft().length > 0);
   const [confirmModalState, setConfirmModalState] = useState<{
     isOpen: boolean;
     title: string;
@@ -504,10 +502,15 @@ const Scan: React.FC = () => {
       }
     };
 
-    // Load persistent scan draft from IndexedDB so pages are never lost across page navigation
+    // Load persistent scan draft from IndexedDB so pages are never lost across page navigation or reload
     loadScanDraft().then((savedDraft) => {
       if (savedDraft && savedDraft.length > 0) {
-        setCapturedPages((curr) => (curr.length === 0 ? savedDraft : curr));
+        setCapturedPages((curr) => {
+          if (curr.length === 0) return savedDraft;
+          const existingIds = new Set(curr.map((p) => p.id));
+          const missing = savedDraft.filter((p) => !existingIds.has(p.id));
+          return missing.length > 0 ? [...missing, ...curr] : curr;
+        });
       }
       setDraftLoaded(true);
     }).catch((err) => {
@@ -561,16 +564,20 @@ const Scan: React.FC = () => {
     };
   }, [stopCameraTracks]);
 
-  // Auto-save captured pages to IndexedDB draft whenever pages change
+  // Auto-save captured pages & folderName to memory and IndexedDB draft whenever pages change
   useEffect(() => {
+    setMemoryScanDraft(capturedPages, folderName);
+
     if (!draftLoaded) return;
+    if (capturedPages.length === 0) return;
+
     const timer = setTimeout(() => {
-      saveScanDraft(capturedPages).catch((err) =>
+      saveScanDraft(capturedPages, folderName).catch((err) =>
         console.warn('[Scan] Auto-save draft failed:', err)
       );
-    }, 300);
+    }, 200);
     return () => clearTimeout(timer);
-  }, [capturedPages, draftLoaded]);
+  }, [capturedPages, folderName, draftLoaded]);
 
   // Attach stream to video element when in camera step
   useEffect(() => {
@@ -717,13 +724,7 @@ const Scan: React.FC = () => {
     }
   };
 
-  // Sync mutable state refs for loop-free popstate back guard
-  useEffect(() => {
-    capturedPagesLengthRef.current = capturedPages.length;
-    if (capturedPages.length > 0) {
-      isDiscardingExitRef.current = false;
-    }
-  }, [capturedPages.length]);
+
 
   useEffect(() => {
     uiStepRef.current = uiStep;
@@ -732,10 +733,6 @@ const Scan: React.FC = () => {
   useEffect(() => {
     isSelectModeRef.current = isSelectMode;
   }, [isSelectMode]);
-
-  useEffect(() => {
-    showExitConfirmDialogRef.current = showExitConfirmDialog;
-  }, [showExitConfirmDialog]);
 
   const handleBack = (e?: React.MouseEvent) => {
     if (e) {
@@ -751,92 +748,32 @@ const Scan: React.FC = () => {
       setIsSelectMode(false);
       setSelectedIds(new Set());
     } else {
-      // In gallery: document draft is safely auto-saved in IndexedDB!
+      // In gallery: document draft is safely preserved in memory and storage!
       navigate('/', { replace: true });
     }
   };
 
-  const handleKeepEditing = (e?: React.MouseEvent) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    isDiscardingExitRef.current = false;
-    setShowExitConfirmDialog(false);
-  };
-
-  const handleConfirmDiscard = (e?: React.MouseEvent) => {
-    if (e) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
-    isDiscardingExitRef.current = true;
-    hasPushedGuardRef.current = false;
-    try {
-      sessionStorage.removeItem('pending_scan_payload');
-    } catch {}
-    clearScanDraft();
-    stopCameraTracks();
-    setShowExitConfirmDialog(false);
-    setSelectedIds(new Set());
-    setIsSelectMode(false);
-    setCapturedPages([]);
-    navigate('/', { replace: true });
-  };
-
-  // Prevent accidental navigation loss when pages are captured in gallery (without history loops)
+  // Handle back button navigation cleanly without trapping history or deleting drafts
   useEffect(() => {
-    if (capturedPages.length === 0 || uiStep !== 'gallery' || isDiscardingExitRef.current) {
-      if (capturedPages.length === 0) {
-        hasPushedGuardRef.current = false;
-      }
-      return;
-    }
-
-    // Push guard history state at most once while editing captured pages
-    if (!hasPushedGuardRef.current) {
-      try {
-        if (window.history.state?.scanGuard !== true) {
-          window.history.pushState({ scanGuard: true }, '');
-        }
-        hasPushedGuardRef.current = true;
-      } catch {}
-    }
-
     const handlePopState = () => {
-      if (isDiscardingExitRef.current || capturedPagesLengthRef.current === 0 || uiStepRef.current !== 'gallery') {
-        return;
-      }
-
-      if (isSelectModeRef.current) {
+      if (uiStepRef.current === 'preview') {
+        setIsCropping(false);
+        setUiStep('gallery');
+      } else if (uiStepRef.current === 'camera') {
+        stopCamera();
+      } else if (isSelectModeRef.current) {
         setIsSelectMode(false);
         setSelectedIds(new Set());
-      } else if (!showExitConfirmDialogRef.current) {
-        setShowExitConfirmDialog(true);
       }
-
-      try {
-        if (window.history.state?.scanGuard !== true) {
-          window.history.pushState({ scanGuard: true }, '');
-        }
-      } catch {}
-    };
-
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      if (isDiscardingExitRef.current || capturedPagesLengthRef.current === 0) return;
-      e.preventDefault();
-      e.returnValue = '';
-      return '';
+      // If already in gallery, standard browser/WebView navigation returns to Home safely.
+      // Scanned documents are completely preserved in memory and persistent storage.
     };
 
     window.addEventListener('popstate', handlePopState);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-
     return () => {
       window.removeEventListener('popstate', handlePopState);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
     };
-  }, [capturedPages.length > 0, uiStep]);
+  }, [stopCamera]);
 
   const handleRenamePage = (pageId: string, newName: string) => {
     const trimmed = newName.trim();
@@ -3815,71 +3752,7 @@ const Scan: React.FC = () => {
         </div>
       )}
 
-      {/* ACCIDENTAL EXIT / DRAFT NOTIFICATION DIALOG */}
-      {showExitConfirmDialog && (
-        <div
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-          }}
-          className="fixed inset-0 z-[10050] bg-slate-950/60 dark:bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-slate-900 border-t sm:border border-slate-200 dark:border-slate-800 rounded-t-3xl sm:rounded-3xl p-5 pb-8 sm:pb-5 shadow-2xl flex flex-col text-left space-y-4 animate-in slide-in-from-bottom sm:zoom-in-95 duration-200"
-          >
-            <div className="w-12 h-1.5 bg-slate-200 dark:bg-slate-700 rounded-full mx-auto sm:hidden -mt-1 mb-1" />
-            <div className="flex items-center gap-3">
-              <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-500/30 flex items-center justify-center text-blue-600 dark:text-blue-400 text-xl shrink-0">
-                <i className="fas fa-cloud-arrow-down"></i>
-              </div>
-              <div className="min-w-0">
-                <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                  Scan Draft Saved
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 font-medium tabular-nums">
-                  You have <span className="text-blue-600 dark:text-blue-400 font-bold">{capturedPages.length}</span> scanned page{capturedPages.length === 1 ? '' : 's'} safely stored.
-                </p>
-              </div>
-            </div>
 
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-xl border border-slate-200/80 dark:border-slate-800 leading-relaxed">
-              Your pages are automatically saved as a draft. You can safely go Home and return anytime, or clear this project if you are completely finished.
-            </p>
-
-            <div className="grid grid-cols-2 gap-2.5 pt-1">
-              <button
-                type="button"
-                id="btn-keep-editing-discard-modal"
-                onClick={handleKeepEditing}
-                className="w-full py-3 px-3 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-semibold text-sm transition-all active:scale-95 border border-slate-200/80 dark:border-slate-700 cursor-pointer min-h-[46px]"
-              >
-                Keep Editing
-              </button>
-              <button
-                type="button"
-                id="btn-save-exit-modal"
-                onClick={() => {
-                  setShowExitConfirmDialog(false);
-                  navigate('/', { replace: true });
-                }}
-                className="w-full py-3 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-sm shadow-sm transition-all active:scale-95 cursor-pointer min-h-[46px]"
-              >
-                Save &amp; Exit
-              </button>
-            </div>
-
-            <button
-              type="button"
-              id="btn-confirm-discard-modal"
-              onClick={handleConfirmDiscard}
-              className="w-full py-2 text-rose-500 hover:text-rose-600 dark:text-rose-400 font-medium text-xs text-center transition-colors cursor-pointer"
-            >
-              Clear project &amp; delete pages
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* DEDICATED SLIDE-UP CONFIRMATION BOTTOM SHEET (For Deleting Pages / Clearing Project) */}
       {confirmModalState?.isOpen && (
