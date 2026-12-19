@@ -2,11 +2,14 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { useLanguage } from '../i18n';
 import { useRecentFiles, formatFileSize, formatRelativeTime, isPdfFile } from '../utils/recentFiles';
+import { getMemoryScanDraft } from '../utils/scanDraftStorage';
 import { BrandLogo } from '../components/BrandLogo';
 
 const Home: React.FC = () => {
   const { t, language } = useLanguage();
   const { recentFiles, removeRecentFile, clearRecentFiles } = useRecentFiles();
+  const draftPages = getMemoryScanDraft();
+  const draftCount = draftPages.length;
 
   const quickTools = [
     {
@@ -27,8 +30,10 @@ const Home: React.FC = () => {
       id: 'scan',
       path: '/scan',
       icon: 'fa-camera',
-      title: t('toolScanName'),
-      description: t('toolScanDesc'),
+      title: draftCount > 0 ? `${t('toolScanName')}` : t('toolScanName'),
+      description: draftCount > 0
+        ? (language === 'mr' ? `${draftCount} पाने मसुद्यामध्ये सेव्ह आहेत. सुरू ठेवण्यासाठी टॅप करा.` : language === 'hi' ? `${draftCount} पृष्ठ ड्राफ्ट में सहेजे हैं। जारी रखने के लिए टैप करें।` : `${draftCount} page${draftCount === 1 ? '' : 's'} saved in draft. Tap to resume.`)
+        : t('toolScanDesc'),
     },
   ];
 
@@ -96,15 +101,30 @@ const Home: React.FC = () => {
             <Link
               key={tool.id}
               to={tool.path}
-              className="group bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 rounded-2xl p-4 sm:p-5 flex sm:flex-col items-center sm:items-start gap-3.5 sm:gap-4 transition-all active:scale-[0.98] hover:border-blue-300 dark:hover:border-blue-700 shadow-2xs"
+              className={`group bg-white dark:bg-slate-900 border rounded-2xl p-4 sm:p-5 flex sm:flex-col items-center sm:items-start gap-3.5 sm:gap-4 transition-all active:scale-[0.98] shadow-2xs ${
+                tool.id === 'scan' && draftCount > 0
+                  ? 'border-emerald-500/50 dark:border-emerald-500/40 hover:border-emerald-600'
+                  : 'border-slate-200/80 dark:border-slate-800 hover:border-blue-300 dark:hover:border-blue-700'
+              }`}
             >
-              <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <div className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${
+                tool.id === 'scan' && draftCount > 0
+                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400'
+                  : 'bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400'
+              }`}>
                 <i className={`fas ${tool.icon} text-lg`}></i>
               </div>
               <div className="min-w-0 flex-1">
-                <h3 className="text-[15px] sm:text-[16px] font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
-                  {tool.title}
-                </h3>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="text-[15px] sm:text-[16px] font-bold text-slate-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                    {tool.title}
+                  </h3>
+                  {tool.id === 'scan' && draftCount > 0 && (
+                    <span className="text-[11px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300 px-2 py-0.5 rounded-full shrink-0">
+                      {draftCount} in draft
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs sm:text-[15px] text-slate-600 dark:text-slate-400 mt-0.5 sm:mt-1 leading-relaxed">
                   {tool.description}
                 </p>
