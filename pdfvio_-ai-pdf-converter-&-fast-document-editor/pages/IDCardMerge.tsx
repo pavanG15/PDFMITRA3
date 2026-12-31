@@ -4,10 +4,11 @@ import { ProcessingState } from '../types';
 import { useLanguage } from '../i18n';
 import {
   shareFileViaAndroidBridge,
-  executeDownloadWithAd,
   saveFileViaWebViewOrBrowser,
   hideBannerAd,
+  triggerInterstitialAd,
 } from '../utils/shareHelper';
+import { isPremiumUser } from '../utils/billing';
 import {
   IDCardFilterType,
   autoPrepareLandscapeCR80,
@@ -65,6 +66,13 @@ const IDCardMerge: React.FC = () => {
   const [quickCompressModalOpen, setQuickCompressModalOpen] = useState<boolean>(false);
   const [adState, setAdState] = useState<'idle' | 'downloading'>('idle');
   const [hasDownloaded, setHasDownloaded] = useState<boolean>(false);
+  const [isPreDownloadAdOpen, setIsPreDownloadAdOpen] = useState<boolean>(false);
+  const [adCountdown, setAdCountdown] = useState<number>(2);
+  const [isSuccessAnimating, setIsSuccessAnimating] = useState<boolean>(false);
+  const pendingDownloadParamsRef = useRef<{
+    fmt: 'pdf' | 'jpg';
+    q: 'high' | 'standard' | 'compressed' | 'ultra_compressed';
+  } | null>(null);
   const latestResultBlobRef = useRef<{ blob: Blob; mimeType: string; fileName: string } | null>(null);
 
   // History Stacks
@@ -737,7 +745,64 @@ const IDCardMerge: React.FC = () => {
     }
   };
 
-  // Universal download dispatcher
+  // Executes the actual document compilation (PDF or JPG) and triggers the 1-second success animation
+  const executeActualDownload = async (
+    fmt: 'pdf' | 'jpg',
+    q: 'high' | 'standard' | 'compressed' | 'ultra_compressed'
+  ) => {
+    setAdState('downloading');
+    try {
+      if (fmt === 'pdf') {
+        await mergeToPDF(q);
+      } else {
+        await downloadAsJPG(q);
+      }
+      // Brief 1-second success animation before presenting the Download Complete card
+      setIsSuccessAnimating(true);
+      setTimeout(() => {
+        setIsSuccessAnimating(false);
+        setHasDownloaded(true);
+      }, 1000);
+    } catch (err) {
+      console.error('Download execution error:', err);
+    } finally {
+      setAdState('idle');
+    }
+  };
+
+  const handleProceedDownload = () => {
+    setIsPreDownloadAdOpen(false);
+    const params = pendingDownloadParamsRef.current;
+    if (params) {
+      pendingDownloadParamsRef.current = null;
+      executeActualDownload(params.fmt, params.q);
+    }
+  };
+
+  const handleCancelPreDownload = () => {
+    setIsPreDownloadAdOpen(false);
+    pendingDownloadParamsRef.current = null;
+  };
+
+  // Pre-Download Ad Countdown Timer Effect
+  useEffect(() => {
+    if (!isPreDownloadAdOpen) return;
+
+    const timer = setInterval(() => {
+      setAdCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          handleProceedDownload();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isPreDownloadAdOpen]);
+
+  // Universal download dispatcher with pre-download ad flow and ad-free bypass
   const handleDownload = async (
     formatOverride?: 'pdf' | 'jpg',
     qualityOverride?: 'high' | 'standard' | 'compressed' | 'ultra_compressed'
@@ -746,26 +811,20 @@ const IDCardMerge: React.FC = () => {
 
     const fmt = formatOverride || downloadFormat;
     const q = qualityOverride || compressLevel;
-    const downloadKey = `Aadhaar_A4_${fmt}_${q}`;
 
-    try {
-      await executeDownloadWithAd(
-        async () => {
-          if (fmt === 'pdf') {
-            await mergeToPDF(q);
-          } else {
-            await downloadAsJPG(q);
-          }
-          setHasDownloaded(true);
-        },
-        {
-          downloadKey,
-          onStateChange: (state) => setAdState(state),
-        }
-      );
-    } catch (err) {
-      console.error('Download execution error:', err);
+    // Check if user has premium or active ad-free pass (bypass ads and countdown completely)
+    if (isPremiumUser()) {
+      await executeActualDownload(fmt, q);
+      return;
     }
+
+    // Trigger AdMob Interstitial on Android Bridge
+    triggerInterstitialAd();
+
+    // Show pre-download ad countdown modal with short 2s timer
+    pendingDownloadParamsRef.current = { fmt, q };
+    setAdCountdown(2);
+    setIsPreDownloadAdOpen(true);
   };
 
   // Open dedicated compress modal for the document/image
@@ -1952,7 +2011,7 @@ const IDCardMerge: React.FC = () => {
                     : undefined
                 );
               }}
-              className="py-2.5 px-4 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-black text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer"
+              className="min-h-[44px] py-2.5 px-4 rounded-xl bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 font-semibold text-xs flex items-center gap-2 transition-all active:scale-[0.98] cursor-pointer"
             >
               <i className="fas fa-download"></i>
               <span>{language === 'mr' ? 'पुन्हा सेव्ह करा' : language === 'hi' ? 'पुनः सेव करें' : 'Save Again'}</span>
@@ -1962,7 +2021,7 @@ const IDCardMerge: React.FC = () => {
             <button
               type="button"
               onClick={() => setQuickCompressModalOpen(true)}
-              className="py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs flex items-center gap-2 transition-all active:scale-95 shadow-xs ring-1 ring-amber-400 cursor-pointer"
+              className="min-h-[44px] py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold text-xs flex items-center gap-2 transition-all active:scale-[0.98] shadow-xs ring-1 ring-amber-400 cursor-pointer"
             >
               <i className="fas fa-file-zipper"></i>
               <span>{language === 'mr' ? 'कंप्रेस करा (<100KB)' : language === 'hi' ? 'कंप्रेस करें (<100KB)' : 'Compress File (<100KB)'}</span>
@@ -2012,6 +2071,103 @@ const IDCardMerge: React.FC = () => {
         <i className="fas fa-shield-halved text-emerald-600 dark:text-emerald-400"></i>
         <span>{t('privacyNotice')}</span>
       </div>
+
+      {/* PRE-DOWNLOAD AD COUNTDOWN MODAL */}
+      {isPreDownloadAdOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col items-center text-center relative animate-in zoom-in-95 duration-200">
+            {/* Dismiss / Cancel button */}
+            <button
+              type="button"
+              onClick={handleCancelPreDownload}
+              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 flex items-center justify-center text-xs transition-colors cursor-pointer"
+              title="Cancel"
+            >
+              <i className="fas fa-xmark"></i>
+            </button>
+
+            {/* Document icon */}
+            <div className="w-14 h-14 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center text-2xl mb-3 shadow-xs">
+              <i className={`fas ${pendingDownloadParamsRef.current?.fmt === 'jpg' ? 'fa-file-image' : 'fa-file-pdf'}`}></i>
+            </div>
+
+            {/* Sponsored Badge */}
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 text-[11px] font-semibold mb-2">
+              <i className="fas fa-rectangle-ad text-xs"></i>
+              <span>{language === 'mr' ? 'मोफत आवृत्ती • जाहिरात' : language === 'hi' ? 'मुफ्त संस्करण • विज्ञापन' : 'Free Tier • Sponsored'}</span>
+            </div>
+
+            <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mb-1.5">
+              {language === 'mr' ? 'A4 फाईल तयार होत आहे' : language === 'hi' ? 'A4 फाइल तैयार हो रही है' : 'Preparing A4 Document'}
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mb-4">
+              {language === 'mr'
+                ? 'उच्च दर्जाची ३०० DPI प्रिंट-रेडी फाईल डाऊनलोड होत आहे...'
+                : language === 'hi'
+                ? 'उच्च गुणवत्ता ३०० DPI प्रिंट-रेडी फाइल डाउनलोड हो रही है...'
+                : 'Generating high-resolution 300 DPI print-ready file...'}
+            </p>
+
+            {/* Waiting Time Countdown Box */}
+            <div className="w-full bg-slate-100 dark:bg-slate-800/80 rounded-2xl p-3 border border-slate-200/80 dark:border-slate-700/60 flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2.5 text-left">
+                <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold font-mono">
+                  {adCountdown > 0 ? `${adCountdown}s` : <i className="fas fa-check text-[10px]"></i>}
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    {language === 'mr' ? 'डाऊनलोड वेळ' : language === 'hi' ? 'डाउनलोड समय' : 'Waiting Time'}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {adCountdown > 0
+                      ? language === 'mr' ? 'काही क्षणात सुरू होईल' : language === 'hi' ? 'कुछ ही पलों में शुरू होगा' : 'Starting in a moment'
+                      : language === 'mr' ? 'तयार आहे' : language === 'hi' ? 'तैयार है' : 'Ready to download'}
+                  </div>
+                </div>
+              </div>
+              <div className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
+                {adCountdown > 0 ? `${adCountdown}s` : '0s'}
+              </div>
+            </div>
+
+            {/* Action Continue Button */}
+            <button
+              type="button"
+              onClick={handleProceedDownload}
+              className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-md shadow-blue-600/20 cursor-pointer"
+            >
+              {adCountdown > 0 ? (
+                <>
+                  <span>{language === 'mr' ? 'डाऊनलोड सुरू करा' : language === 'hi' ? 'डाउनलोड शुरू करें' : 'Continue to Download'}</span>
+                  <span className="font-mono text-xs opacity-90">({adCountdown}s)</span>
+                </>
+              ) : (
+                <>
+                  <i className="fas fa-arrow-down text-xs"></i>
+                  <span>{language === 'mr' ? 'आता डाऊनलोड करा' : language === 'hi' ? 'अभी डाउनलोड करें' : 'Download Now'}</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 1-SECOND SUCCESS ANIMATION OVERLAY */}
+      {isSuccessAnimating && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 rounded-3xl p-6 sm:p-7 shadow-2xl flex flex-col items-center text-center max-w-xs w-full animate-in zoom-in-95 duration-200">
+            <div className="w-16 h-16 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-2xl mb-3 shadow-md shadow-emerald-500/20 ring-4 ring-emerald-50 dark:ring-emerald-900/30">
+              <i className="fas fa-check text-2xl animate-in zoom-in duration-300"></i>
+            </div>
+            <h4 className="text-base font-bold text-slate-900 dark:text-white mb-1">
+              {language === 'mr' ? 'डाऊनलोड यशस्वी!' : language === 'hi' ? 'डाउनलोड सफल!' : 'Download Complete!'}
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+              {language === 'mr' ? '३०० DPI A4 फाईल सेव्ह झाली' : language === 'hi' ? '३०० DPI A4 फाइल सेव हुई' : '300 DPI A4 saved successfully'}
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
