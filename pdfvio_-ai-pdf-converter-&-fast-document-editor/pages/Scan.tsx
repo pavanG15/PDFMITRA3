@@ -11,7 +11,10 @@ import {
   isAndroidBridgeAvailable,
   openSavedFileSafely,
   shareSavedFileSafely,
+  triggerInterstitialAd,
+  saveFileViaWebViewOrBrowser,
 } from '../utils/shareHelper';
+import { isPremiumUser } from '../utils/billing';
 import DownloadSuccessAdArea from '../components/DownloadSuccessAdArea';
 import RemoveAdsCard from '../components/RemoveAdsCard';
 import QuickCompressModal from '../components/QuickCompressModal';
@@ -280,6 +283,10 @@ const Scan: React.FC = () => {
   // Processing & Result State
   const [state, setState] = useState<ProcessingState>({ status: 'idle', progress: 0 });
   const [hasDownloaded, setHasDownloaded] = useState<boolean>(false);
+  const [isPreDownloadAdOpen, setIsPreDownloadAdOpen] = useState<boolean>(false);
+  const [adCountdown, setAdCountdown] = useState<number>(2);
+  const [isSuccessAnimating, setIsSuccessAnimating] = useState<boolean>(false);
+  const pendingDownloadActionRef = useRef<(() => Promise<void>) | null>(null);
   const [quickCompressModalOpen, setQuickCompressModalOpen] = useState<boolean>(false);
 
   // Advanced Export, Compression & Share System State
@@ -1626,9 +1633,8 @@ const Scan: React.FC = () => {
       setCurrentResultBlob(bundle.blob);
       setCurrentResultMime(bundle.mimeType);
 
-      // 1. Download via Android WebView Base64 bridge (window.Android.downloadFile / window.AndroidBridge.downloadFile)
-      //    or browser blob fallback when outside WebView
-      await downloadFileWithAd(blobUrl, bundle.fileName, {
+      // 1. Download via Android WebView Base64 bridge or browser blob fallback
+      await saveFileViaWebViewOrBrowser(blobUrl, bundle.fileName, {
         blob: bundle.blob,
         mimeType: bundle.mimeType,
       });
@@ -1639,20 +1645,25 @@ const Scan: React.FC = () => {
         ? `Internal Storage > Downloads > PixelPro_Scans / ${bundle.fileName}`
         : `Browser Downloads > ${bundle.fileName}`;
 
-      setSavedFeedback({
-        visible: true,
-        fileName: bundle.fileName,
-        savedPath: defaultPath,
-        mimeType: bundle.mimeType,
-        fileSizeText: bundle.formattedSize,
-        blobUrl: blobUrl,
-        blob: bundle.blob,
-        timestamp: Date.now(),
-      });
-
-      // 4. Update success screen state with downloaded file
       setResult(bundle.blob, bundle.fileName);
-      setHasDownloaded(true);
+
+      // 3. 1-second animated success transition before showing the completed Saved Feedback card
+      setIsSuccessAnimating(true);
+      setTimeout(() => {
+        setIsSuccessAnimating(false);
+        setSavedFeedback({
+          visible: true,
+          fileName: bundle.fileName,
+          savedPath: defaultPath,
+          mimeType: bundle.mimeType,
+          fileSizeText: bundle.formattedSize,
+          blobUrl: blobUrl,
+          blob: bundle.blob,
+          timestamp: Date.now(),
+        });
+        setHasDownloaded(true);
+        setState({ status: 'idle', progress: 0 });
+      }, 1000);
     } catch (err: any) {
       console.error('Failed to export document:', err);
       setState({
@@ -1715,11 +1726,60 @@ const Scan: React.FC = () => {
     }
   };
 
+  const handleProceedPreDownload = () => {
+    setIsPreDownloadAdOpen(false);
+    const action = pendingDownloadActionRef.current;
+    if (action) {
+      pendingDownloadActionRef.current = null;
+      action();
+    }
+  };
+
+  const handleCancelPreDownload = () => {
+    setIsPreDownloadAdOpen(false);
+    pendingDownloadActionRef.current = null;
+  };
+
+  // Pre-Download Ad Countdown Timer Effect
+  useEffect(() => {
+    if (!isPreDownloadAdOpen) return;
+
+    const timer = setInterval(() => {
+      setAdCountdown((prev) => {
+        if (prev <= 1) {
+          clearInterval(timer);
+          handleProceedPreDownload();
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [isPreDownloadAdOpen]);
+
   const handleExportDownloadAction = async () => {
     if (capturedPages.length === 0) return;
-    setIsExportingAction(true);
-    await downloadDocument(compressionPreset, exportFormatSelection);
-    setIsExportingAction(false);
+
+    const performDownload = async () => {
+      setIsExportingAction(true);
+      await downloadDocument(compressionPreset, exportFormatSelection);
+      setIsExportingAction(false);
+    };
+
+    // Premium or 6-hr ad-free users bypass ad & countdown completely
+    if (isPremiumUser()) {
+      await performDownload();
+      return;
+    }
+
+    // Trigger native AdMob Interstitial on Android Bridge
+    triggerInterstitialAd();
+
+    // Show pre-download ad countdown modal with 2s short timer
+    pendingDownloadActionRef.current = performDownload;
+    setAdCountdown(2);
+    setIsPreDownloadAdOpen(true);
   };
 
   const handleExportShareAction = async () => {
@@ -1754,80 +1814,100 @@ const Scan: React.FC = () => {
       return;
     }
 
-    setIsExportingAction(true);
-    setState({
-      status: 'processing',
-      progress: 20,
-      message: 'Compiling project documents into single PDF...',
-    });
-
-    try {
-      const targets =
-        isSelectMode && selectedIds.size > 0
-          ? capturedPages.filter((p) => selectedIds.has(p.id))
-          : capturedPages;
-
-      const bundle = await buildExportBundle({
-        pages: targets,
-        format: 'PDF',
-        compression: compressionPreset || 'medium',
-        mode: 'merged',
-        folderName: folderName || 'Scan_Project',
-        password: enablePassword && pdfPassword.trim() ? pdfPassword.trim() : undefined,
-        onProgress: (pct, msg) => {
-          setState({
-            status: 'processing',
-            progress: pct,
-            message: msg,
-          });
-        },
-      });
-
-      const blobUrl = URL.createObjectURL(bundle.blob);
-      setCurrentResultBlob(bundle.blob);
-      setCurrentResultMime('application/pdf');
-
-      // Download via Android WebView Base64 bridge or browser fallback
-      await downloadFileWithAd(blobUrl, bundle.fileName, {
-        blob: bundle.blob,
-        mimeType: bundle.mimeType || 'application/pdf',
-      });
-
-      const isApp = isAndroidBridgeAvailable();
-      const defaultPath = isApp
-        ? `Internal Storage > Downloads > PixelPro_Scans / ${bundle.fileName}`
-        : `Browser Downloads > ${bundle.fileName}`;
-
-      setSavedFeedback({
-        visible: true,
-        fileName: bundle.fileName,
-        savedPath: defaultPath,
-        mimeType: bundle.mimeType,
-        fileSizeText: bundle.formattedSize,
-        blobUrl: blobUrl,
-        blob: bundle.blob,
-        timestamp: Date.now(),
-      });
-
-      setResult(bundle.blob, bundle.fileName);
-      setHasDownloaded(true);
-      setState({ status: 'idle', progress: 0 });
-
-      // Display Snackbar "Saved to Downloads" with "OPEN" action!
-      showSnackbar(`Saved to Downloads: ${bundle.fileName}`, 'OPEN', () => {
-        openSavedFileSafely(defaultPath, 'application/pdf', blobUrl);
-      });
-    } catch (err: any) {
-      console.error('Direct download scan error:', err);
+    const performDirectDownload = async () => {
+      setIsExportingAction(true);
       setState({
-        status: 'error',
-        progress: 0,
-        message: err?.message || 'Failed to download scan. Please retry.',
+        status: 'processing',
+        progress: 20,
+        message: 'Compiling project documents into single PDF...',
       });
-      showSnackbar('Failed to download scan. Please try again.');
-    } finally {
-      setIsExportingAction(false);
+
+      try {
+        const targets =
+          isSelectMode && selectedIds.size > 0
+            ? capturedPages.filter((p) => selectedIds.has(p.id))
+            : capturedPages;
+
+        const bundle = await buildExportBundle({
+          pages: targets,
+          format: 'PDF',
+          compression: compressionPreset || 'medium',
+          mode: 'merged',
+          folderName: folderName || 'Scan_Project',
+          password: enablePassword && pdfPassword.trim() ? pdfPassword.trim() : undefined,
+          onProgress: (pct, msg) => {
+            setState({
+              status: 'processing',
+              progress: pct,
+              message: msg,
+            });
+          },
+        });
+
+        const blobUrl = URL.createObjectURL(bundle.blob);
+        setCurrentResultBlob(bundle.blob);
+        setCurrentResultMime('application/pdf');
+
+        // Download via Android WebView Base64 bridge or browser fallback
+        await saveFileViaWebViewOrBrowser(blobUrl, bundle.fileName, {
+          blob: bundle.blob,
+          mimeType: bundle.mimeType || 'application/pdf',
+        });
+
+        const isApp = isAndroidBridgeAvailable();
+        const defaultPath = isApp
+          ? `Internal Storage > Downloads > PixelPro_Scans / ${bundle.fileName}`
+          : `Browser Downloads > ${bundle.fileName}`;
+
+        setResult(bundle.blob, bundle.fileName);
+
+        // 1-second animated success transition before showing confirmation
+        setIsSuccessAnimating(true);
+        setTimeout(() => {
+          setIsSuccessAnimating(false);
+          setSavedFeedback({
+            visible: true,
+            fileName: bundle.fileName,
+            savedPath: defaultPath,
+            mimeType: bundle.mimeType,
+            fileSizeText: bundle.formattedSize,
+            blobUrl: blobUrl,
+            blob: bundle.blob,
+            timestamp: Date.now(),
+          });
+          setHasDownloaded(true);
+          setState({ status: 'idle', progress: 0 });
+
+          // Display Snackbar "Saved to Downloads" with "OPEN" action!
+          showSnackbar(`Saved to Downloads: ${bundle.fileName}`, 'OPEN', () => {
+            openSavedFileSafely(defaultPath, 'application/pdf', blobUrl);
+          });
+        }, 1000);
+      } catch (err: any) {
+        console.error('Direct download scan error:', err);
+        setState({
+          status: 'error',
+          progress: 0,
+          message: err?.message || 'Failed to download scan. Please retry.',
+        });
+        showSnackbar('Failed to download scan. Please try again.');
+      } finally {
+        setIsExportingAction(false);
+      }
+    };
+
+    if (isPremiumUser()) {
+      await performDirectDownload();
+      return;
     }
+
+    // Trigger native AdMob Interstitial on Android Bridge
+    triggerInterstitialAd();
+
+    // Show pre-download ad countdown modal with 2s short timer
+    pendingDownloadActionRef.current = performDirectDownload;
+    setAdCountdown(2);
+    setIsPreDownloadAdOpen(true);
   };
 
   /**
@@ -3343,7 +3423,7 @@ const Scan: React.FC = () => {
                         savedFeedback.blobUrl || state.resultUrl
                       )
                     }
-                    className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-95 transition-all text-white font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs shadow-xs cursor-pointer"
+                    className="w-full bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] transition-all text-white font-bold py-2.5 px-3 rounded-xl flex items-center justify-center gap-2 text-xs shadow-xs cursor-pointer min-h-[44px]"
                   >
                     <i className="fas fa-folder-open text-sm"></i>
                     <span>Open File</span>
@@ -3359,7 +3439,7 @@ const Scan: React.FC = () => {
                         savedFeedback.fileName
                       )
                     }
-                    className="w-full bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 active:scale-95 transition-all text-emerald-700 dark:text-emerald-300 font-bold py-2.5 px-3 rounded-xl border border-emerald-300 dark:border-emerald-500/40 flex items-center justify-center gap-2 text-xs cursor-pointer"
+                    className="w-full bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-slate-700 active:scale-[0.98] transition-all text-emerald-700 dark:text-emerald-300 font-bold py-2.5 px-3 rounded-xl border border-emerald-300 dark:border-emerald-500/40 flex items-center justify-center gap-2 text-xs cursor-pointer min-h-[44px]"
                   >
                     <i className="fas fa-share-nodes text-sm"></i>
                     <span>Share Now</span>
@@ -3819,6 +3899,97 @@ const Scan: React.FC = () => {
                 {confirmModalState.confirmLabel || 'Confirm'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* PRE-DOWNLOAD AD COUNTDOWN MODAL */}
+      {isPreDownloadAdOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="w-full max-w-sm bg-white dark:bg-slate-900 rounded-3xl p-5 sm:p-6 shadow-2xl border border-slate-200 dark:border-slate-800 flex flex-col items-center text-center relative animate-in zoom-in-95 duration-200">
+            {/* Dismiss / Cancel button */}
+            <button
+              type="button"
+              onClick={handleCancelPreDownload}
+              className="absolute top-4 right-4 w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 dark:text-slate-400 flex items-center justify-center text-xs transition-colors cursor-pointer"
+              title="Cancel"
+            >
+              <i className="fas fa-xmark"></i>
+            </button>
+
+            {/* Document icon */}
+            <div className="w-14 h-14 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center text-2xl mb-3 shadow-xs">
+              <i className={`fas ${exportFormatSelection === 'JPG' || exportFormatSelection === 'PNG' ? 'fa-file-image' : 'fa-file-pdf'}`}></i>
+            </div>
+
+            {/* Sponsored Badge */}
+            <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-800/60 text-amber-700 dark:text-amber-300 text-[11px] font-semibold mb-2">
+              <i className="fas fa-rectangle-ad text-xs"></i>
+              <span>Free Tier • Sponsored</span>
+            </div>
+
+            <h3 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mb-1.5">
+              Preparing Document
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400 max-w-xs mb-4">
+              Packaging scanned pages with high resolution and clarity...
+            </p>
+
+            {/* Waiting Time Countdown Box */}
+            <div className="w-full bg-slate-100 dark:bg-slate-800/80 rounded-2xl p-3 border border-slate-200/80 dark:border-slate-700/60 flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2.5 text-left">
+                <div className="w-8 h-8 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold font-mono">
+                  {adCountdown > 0 ? `${adCountdown}s` : <i className="fas fa-check text-[10px]"></i>}
+                </div>
+                <div>
+                  <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Waiting Time
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {adCountdown > 0 ? 'Starting in a moment' : 'Ready to download'}
+                  </div>
+                </div>
+              </div>
+              <div className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
+                {adCountdown > 0 ? `${adCountdown}s` : '0s'}
+              </div>
+            </div>
+
+            {/* Action Continue Button */}
+            <button
+              type="button"
+              onClick={handleProceedPreDownload}
+              className="w-full min-h-[48px] py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all active:scale-[0.98] shadow-md shadow-blue-600/20 cursor-pointer"
+            >
+              {adCountdown > 0 ? (
+                <>
+                  <span>Continue to Download</span>
+                  <span className="font-mono text-xs opacity-90">({adCountdown}s)</span>
+                </>
+              ) : (
+                <>
+                  <i className="fas fa-arrow-down text-xs"></i>
+                  <span>Download Now</span>
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 1-SECOND SUCCESS ANIMATION OVERLAY */}
+      {isSuccessAnimating && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-slate-900 border border-emerald-200 dark:border-emerald-800/80 rounded-3xl p-6 sm:p-7 shadow-2xl flex flex-col items-center text-center max-w-xs w-full animate-in zoom-in-95 duration-200">
+            <div className="w-16 h-16 rounded-full bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center text-2xl mb-3 shadow-md shadow-emerald-500/20 ring-4 ring-emerald-50 dark:ring-emerald-900/30">
+              <i className="fas fa-check text-2xl animate-in zoom-in duration-300"></i>
+            </div>
+            <h4 className="text-base font-bold text-slate-900 dark:text-white mb-1">
+              File Saved Successfully!
+            </h4>
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+              Ready in Downloads &amp; storage
+            </p>
           </div>
         </div>
       )}
