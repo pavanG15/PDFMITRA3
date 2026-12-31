@@ -642,9 +642,7 @@ export async function shareFileViaAndroidBridge(
   fileName: string = 'document.pdf'
 ): Promise<boolean> {
   try {
-    // Show interstitial ad before sharing as requested
-    triggerInterstitialAd();
-
+    // Open native share immediately without blocking or waiting for ads
     const base64Data = await fileToBase64(fileOrUrl);
 
     // 1. Native Android / AndroidBridge interface invocation
