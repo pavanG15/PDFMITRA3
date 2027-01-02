@@ -746,7 +746,27 @@ export function loadSavedCardLayout(
     let cards = defaults;
     if (rawCards) {
       const parsed = JSON.parse(rawCards);
-      if (parsed?.front && parsed?.back) {
+      const paper = PAPER_SIZES[paperSize] || PAPER_SIZES.a4;
+      const isValidCard = (c: any) =>
+        c &&
+        typeof c.x === 'number' &&
+        typeof c.y === 'number' &&
+        typeof c.width === 'number' &&
+        typeof c.height === 'number' &&
+        isFinite(c.x) &&
+        isFinite(c.y) &&
+        isFinite(c.width) &&
+        isFinite(c.height) &&
+        c.width >= 20 &&
+        c.height >= 20 &&
+        c.width <= paper.widthMm &&
+        c.height <= paper.heightMm &&
+        c.x >= -10 &&
+        c.y >= -10 &&
+        c.x + c.width <= paper.widthMm + 10 &&
+        c.y + c.height <= paper.heightMm + 10;
+
+      if (isValidCard(parsed?.front) && isValidCard(parsed?.back)) {
         cards = {
           front: { ...defaults.front, ...parsed.front },
           back: { ...defaults.back, ...parsed.back },
