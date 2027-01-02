@@ -27,22 +27,22 @@ const AadhaarCardMockup: React.FC<AadhaarCardMockupProps> = ({
 
   return (
     <div
-      className={`relative w-full h-full bg-slate-50/80 dark:bg-slate-800/50 rounded-lg border-2 border-dashed border-slate-300 dark:border-slate-700 flex flex-col items-center justify-center ${
+      className={`relative w-full h-full bg-slate-50 rounded-md border-[1.5px] border-dashed border-slate-300 flex flex-col items-center justify-center ${
         compact ? 'p-1.5' : 'p-2 sm:p-3'
-      } select-none text-center transition-colors group-hover:border-blue-400 dark:group-hover:border-blue-500 overflow-hidden ${className}`}
+      } select-none text-center transition-colors group-hover:border-blue-500 overflow-hidden ${className}`}
     >
-      <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-amber-500 via-white to-emerald-600 rounded-t-lg opacity-80"></div>
+      <div className="absolute top-0 left-0 right-0 h-[3px] bg-blue-500/80 rounded-t-md"></div>
       <div
         className={`${
-          compact ? 'w-6 h-6 text-xs mb-1' : 'w-8 h-8 sm:w-10 sm:h-10 text-xs sm:text-sm mb-1.5'
-        } rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 flex items-center justify-center shadow-2xs shrink-0`}
+          compact ? 'w-6 h-6 text-[11px] mb-1' : 'w-8 h-8 sm:w-10 sm:h-10 text-xs sm:text-sm mb-1.5'
+        } rounded-full bg-blue-100 text-blue-600 flex items-center justify-center shrink-0`}
       >
         <i className={isFront ? 'fas fa-address-card' : 'fas fa-qrcode'}></i>
       </div>
       <span
         className={`${
-          compact ? 'text-[9px] leading-tight' : 'text-[10px] sm:text-xs'
-        } font-black text-slate-800 dark:text-slate-200 truncate max-w-full px-1`}
+          compact ? 'text-[9px] leading-tight' : 'text-[11px] sm:text-xs'
+        } font-bold text-slate-800 truncate max-w-full px-1`}
       >
         {isFront
           ? language === 'mr'
@@ -58,10 +58,10 @@ const AadhaarCardMockup: React.FC<AadhaarCardMockupProps> = ({
       </span>
       <span
         className={`${
-          compact ? 'text-[8px]' : 'text-[8.5px] sm:text-[10px]'
-        } text-blue-600 dark:text-blue-400 font-bold mt-0.5 flex items-center gap-1 shrink-0`}
+          compact ? 'text-[8px]' : 'text-[10px] sm:text-[11px]'
+        } text-blue-600 font-semibold mt-0.5 flex items-center gap-1 shrink-0`}
       >
-        <i className="fas fa-plus text-[7px]"></i>
+        <i className="fas fa-plus text-[8px]"></i>
         <span>
           {language === 'mr'
             ? 'फोटो जोडा'
@@ -155,8 +155,17 @@ export const A4CanvaEditor: React.FC<A4CanvaEditorProps> = ({
 
   useEffect(() => {
     updateScale();
+    const el = containerRef.current;
+    let observer: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => updateScale());
+      observer.observe(el);
+    }
     window.addEventListener('resize', updateScale);
-    return () => window.removeEventListener('resize', updateScale);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateScale);
+    };
   }, [updateScale]);
 
   // Pointer event handlers for moving, resizing, and rotating
@@ -174,9 +183,10 @@ export const A4CanvaEditor: React.FC<A4CanvaEditorProps> = ({
     if (!targetCard || !containerRef.current) return;
 
     const sheetRect = containerRef.current.getBoundingClientRect();
+    const liveScale = sheetRect.width > 0 ? sheetRect.width / pageW : scale;
     const cardCenterPx = {
-      x: sheetRect.left + (targetCard.x + targetCard.width / 2) * scale,
-      y: sheetRect.top + (targetCard.y + targetCard.height / 2) * scale,
+      x: sheetRect.left + (targetCard.x + targetCard.width / 2) * liveScale,
+      y: sheetRect.top + (targetCard.y + targetCard.height / 2) * liveScale,
     };
 
     let initialAngle = 0;
@@ -206,7 +216,8 @@ export const A4CanvaEditor: React.FC<A4CanvaEditorProps> = ({
 
     e.preventDefault();
     const { type, handle, cardId, startX, startY, initialCard, centerPx, initialAngle } = drag;
-    const currentScale = scale || 1.8;
+    const rectW = containerRef.current.clientWidth;
+    const currentScale = rectW > 0 ? rectW / pageW : scale || 1.8;
 
     const deltaPxX = e.clientX - startX;
     const deltaPxY = e.clientY - startY;
@@ -445,7 +456,7 @@ export const A4CanvaEditor: React.FC<A4CanvaEditorProps> = ({
           onTouchStart={handleTouchStart}
           onTouchMove={handleTouchMove}
           onTouchEnd={handleTouchEnd}
-          className="relative w-full max-w-[260px] sm:max-w-[340px] md:max-w-[400px] bg-white rounded-xl shadow-2xl ring-1 ring-slate-300 dark:ring-slate-700 overflow-hidden cursor-default transition-all"
+          className="relative w-full max-w-[300px] sm:max-w-[340px] md:max-w-[400px] bg-white rounded-xl shadow-2xl ring-1 ring-slate-300 dark:ring-slate-700 overflow-hidden cursor-default transition-all"
           style={{ touchAction: 'none', aspectRatio: `${pageW} / ${pageH}` }}
         >
           {/* Background Grid & Millimeter Rulers (Toggleable) */}
@@ -520,21 +531,21 @@ export const A4CanvaEditor: React.FC<A4CanvaEditorProps> = ({
             const isSelected = selectedCardId === side;
             const imageSrc = side === 'front' ? frontImage : backImage;
 
-            // Dimensions in pixels on canvas
-            const pixelX = card.x * scale;
-            const pixelY = card.y * scale;
-            const pixelW = card.width * scale;
-            const pixelH = card.height * scale;
+            // Exact sheet-relative percentages prevent clipping/overflow at any screen width or initial paint
+            const leftPct = (card.x / pageW) * 100;
+            const topPct = (card.y / pageH) * 100;
+            const widthPct = (card.width / pageW) * 100;
+            const heightPct = (card.height / pageH) * 100;
 
             return (
               <div
                 key={side}
                 className="absolute transition-shadow select-none group touch-none cursor-move"
                 style={{
-                  left: `${pixelX}px`,
-                  top: `${pixelY}px`,
-                  width: `${pixelW}px`,
-                  height: `${pixelH}px`,
+                  left: `${leftPct}%`,
+                  top: `${topPct}%`,
+                  width: `${widthPct}%`,
+                  height: `${heightPct}%`,
                   transform: `rotate(${card.rotation}deg) scaleX(${card.flipHorizontal ? -1 : 1}) scaleY(${card.flipVertical ? -1 : 1})`,
                   transformOrigin: 'center center',
                   zIndex: card.zIndex,
@@ -589,7 +600,7 @@ export const A4CanvaEditor: React.FC<A4CanvaEditorProps> = ({
                     />
                   ) : (
                     <div
-                      className="w-full h-full flex flex-col items-center justify-center cursor-pointer p-2"
+                      className="w-full h-full flex flex-col items-center justify-center cursor-pointer"
                       onClick={(e) => {
                         e.stopPropagation();
                         onOpenPickImage(side);
